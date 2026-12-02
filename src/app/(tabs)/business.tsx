@@ -1,41 +1,52 @@
-import React, { useState, useMemo, useCallback } from 'react';
-import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity, Modal,
-  TextInput, Alert, KeyboardAvoidingView, Platform, ScrollView,
-} from 'react-native';
-import { useRouter } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useBusinessStore, BusinessParty, PartyType } from '../../store/businessStore';
-import { useBusinessPnL } from '../../hooks/useBusinessLedger';
-import { COLORS } from '../../theme';
+import { useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform, ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { ContextSwitcher } from '../../components/ContextSwitcher';
+import { LedgerEditModal } from '../../components/LedgerEditModal';
+import { useBusinessPnL } from '../../hooks/useBusinessLedger';
+import { BusinessParty, PartyType, useBusinessStore } from '../../store/businessStore';
+import { COLORS } from '../../theme';
+import { useResponsive } from '../../utils/responsive';
 
 /* ────────────────────────────────────────── */
 /* P&L Summary Banner                        */
 /* ────────────────────────────────────────── */
 function PnLBanner() {
   const pnl = useBusinessPnL();
+  const { font, bannerPadding } = useResponsive();
   const isProfit = pnl.netProfit >= 0;
   return (
-    <View style={[styles.pnlBanner, { backgroundColor: isProfit ? '#064E3B' : '#7F1D1D' }]}>
+    <View style={[styles.pnlBanner, { backgroundColor: isProfit ? '#064E3B' : '#7F1D1D', padding: bannerPadding }]}>
       <View style={styles.pnlRow}>
         <View style={styles.pnlStat}>
           <Text style={styles.pnlLabel}>Revenue</Text>
-          <Text style={[styles.pnlValue, { color: COLORS.profit }]}>
+          <Text style={[styles.pnlValue, { color: COLORS.profit, fontSize: font(15) }]}>
             +{pnl.revenue.toLocaleString('en-PK', { maximumFractionDigits: 0 })}
           </Text>
         </View>
         <View style={styles.pnlDivider} />
         <View style={styles.pnlStat}>
           <Text style={styles.pnlLabel}>Expenses</Text>
-          <Text style={[styles.pnlValue, { color: COLORS.loss }]}>
+          <Text style={[styles.pnlValue, { color: COLORS.loss, fontSize: font(15) }]}>
             -{pnl.expenses.toLocaleString('en-PK', { maximumFractionDigits: 0 })}
           </Text>
         </View>
         <View style={styles.pnlDivider} />
         <View style={styles.pnlStat}>
           <Text style={styles.pnlLabel}>Net Profit</Text>
-          <Text style={[styles.pnlValue, { color: isProfit ? COLORS.profit : COLORS.loss, fontSize: 18 }]}>
+          <Text style={[styles.pnlValue, { color: isProfit ? COLORS.profit : COLORS.loss, fontSize: font(18) }]}>
             {isProfit ? '+' : ''}{pnl.netProfit.toLocaleString('en-PK', { maximumFractionDigits: 0 })}
           </Text>
         </View>
@@ -48,7 +59,9 @@ function PnLBanner() {
 /* ────────────────────────────────────────── */
 /* Party Card                                */
 /* ────────────────────────────────────────── */
-const PartyCard = React.memo(({ item, onPress }: { item: BusinessParty; onPress: () => void }) => {
+const PartyCard = React.memo(({ item, onPress, onEdit }: {
+  item: BusinessParty; onPress: () => void; onEdit: () => void;
+}) => {
   const isOwed = item.balance < 0;      // they owe us
   const isOwing = item.balance > 0;     // we owe them
   const balColor = isOwed ? COLORS.profit : isOwing ? COLORS.loss : COLORS.textSecondary;
@@ -76,6 +89,10 @@ const PartyCard = React.memo(({ item, onPress }: { item: BusinessParty; onPress:
           {Math.abs(item.balance).toLocaleString('en-PK', { maximumFractionDigits: 0 })}
         </Text>
       </View>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Edit ${item.name}`}
+        style={styles.editBtn} onPress={event => { event.stopPropagation(); onEdit(); }}>
+        <MaterialIcons name="edit" size={20} color={COLORS.accent} />
+      </TouchableOpacity>
     </TouchableOpacity>
   );
 });
@@ -87,7 +104,8 @@ export default function BusinessScreen() {
   const router = useRouter();
   const parties    = useBusinessStore(s => s.parties);
   const addParty   = useBusinessStore(s => s.addParty);
-  const deleteParty = useBusinessStore(s => s.deleteParty);
+  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const editingParty = parties.find(party => party.id === editingPartyId);
 
   const [modalVisible, setModalVisible]   = useState(false);
   const [newName, setNewName]             = useState('');
@@ -118,6 +136,7 @@ export default function BusinessScreen() {
     <PartyCard
       item={item}
       onPress={() => router.push(`/business/${item.id}` as any)}
+      onEdit={() => setEditingPartyId(item.id)}
     />
   ), [router]);
 
@@ -163,6 +182,12 @@ export default function BusinessScreen() {
         keyExtractor={item => item.id}
         renderItem={renderParty}
         contentContainerStyle={styles.list}
+        ListHeaderComponent={
+          <TouchableOpacity accessibilityRole="button" style={styles.cashLink} onPress={() => router.push('/business/cash')}>
+            <MaterialIcons name="payments" size={20} color={COLORS.accent} />
+            <Text style={styles.cashLinkText}>View / edit cash transactions</Text>
+          </TouchableOpacity>
+        }
         ListEmptyComponent={
           <View style={styles.emptyBox}>
             <MaterialIcons name="store" size={48} color={COLORS.textMuted} />
@@ -175,6 +200,9 @@ export default function BusinessScreen() {
       <TouchableOpacity style={styles.fab} onPress={() => setModalVisible(true)}>
         <MaterialIcons name="add" size={26} color="#FFF" />
       </TouchableOpacity>
+
+      {editingParty && <LedgerEditModal key={editingParty.id} kind="business" ledger={editingParty}
+        onClose={() => setEditingPartyId(null)} />}
 
       {/* ── Add Party Modal ── */}
       <Modal visible={modalVisible} transparent animationType="slide">
@@ -228,6 +256,9 @@ export default function BusinessScreen() {
 /* ────────────────────────────────────────── */
 const styles = StyleSheet.create({
   container:       { flex: 1, backgroundColor: COLORS.background },
+  editBtn:         { minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center', marginLeft: 4 },
+  cashLink:        { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 12, marginBottom: 8 },
+  cashLinkText:    { color: COLORS.accent, fontWeight: '600' },
   pnlBanner:       { margin: 16, borderRadius: 16, padding: 20 },
   pnlRow:          { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center' },
   pnlStat:         { alignItems: 'center', flex: 1 },

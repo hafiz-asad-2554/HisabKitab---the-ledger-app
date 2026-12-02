@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useBusinessStore, BusinessTransaction } from '../store/businessStore';
+import { BusinessTransaction, useBusinessStore } from '../store/businessStore';
 
 const finitePositive = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
@@ -45,9 +45,9 @@ export function useBusinessPnL(dateFrom?: string, dateTo?: string): PnLSummary {
 }
 
 /**
- * Compute P&L for a specific party.
+ * Compute P&L for a specific party, or unassigned cash transactions when null.
  */
-export function usePartyPnL(partyId: string): {
+export function usePartyPnL(partyId: string | null): {
   totalCredit: number;
   totalDebit: number;
   balance: number;

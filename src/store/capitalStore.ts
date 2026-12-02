@@ -1,7 +1,9 @@
-import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import uuid from 'react-native-uuid';
+import { create } from 'zustand';
+import { roundMoney } from '../utils/money';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { isLedgerDate } from '../utils/ledgerValidation';
 
 // ─────────────────────────────────────────────
 // Types
@@ -16,6 +18,8 @@ export interface CapitalPool {
   description: string;
   start_date: string;
   created_at: string;
+  /** Mutation timestamp (ISO) used for Drive sync conflict resolution. */
+  updated_at: string;
 }
 
 export interface CapitalExpense {
@@ -30,6 +34,14 @@ export interface CapitalExpense {
   category: string;      // e.g. "Materials", "Labour", "Equipment"
   expense_date: string;  // ISO date
   created_at: string;
+  /** Mutation timestamp (ISO) used for Drive sync conflict resolution. */
+  updated_at: string;
+}
+
+export interface CapitalTombstone {
+  entity: 'CAPITAL_POOL' | 'CAPITAL_EXPENSE';
+  id: string;
+  deleted_at: number;
 }
 
 // ─────────────────────────────────────────────
@@ -39,10 +51,11 @@ export interface CapitalExpense {
 interface CapitalState {
   capitalPools: CapitalPool[];
   capitalExpenses: CapitalExpense[];
+  capitalTombstones: CapitalTombstone[];
 
   // Pool CRUD
   addCapitalPool: (title: string, total_budget: number, description: string, start_date?: string) => string;
-  updateCapitalPool: (id: string, data: Partial<Pick<CapitalPool, 'title' | 'total_budget' | 'description'>>) => void;
+  updateCapitalPool: (id: string, data: Partial<Pick<CapitalPool, 'title' | 'total_budget' | 'description' | 'start_date'>>) => void;
   deleteCapitalPool: (id: string) => void;
 
   // Expense CRUD
@@ -56,8 +69,15 @@ interface CapitalState {
     category: string,
     expense_date?: string
   ) => void;
-  updateCapitalExpense: (id: string, data: Partial<Omit<CapitalExpense, 'id' | 'pool_id' | 'created_at'>>) => void;
+  updateCapitalExpense: (id: string, data: Partial<Omit<CapitalExpense, 'id' | 'pool_id' | 'created_at' | 'updated_at'>>) => void;
   deleteCapitalExpense: (id: string) => void;
+
+  // Drive sync application (replaces local capital data with a merged snapshot)
+  replaceCapitalFromSync: (
+    pools: CapitalPool[],
+    expenses: CapitalExpense[],
+    tombstones: CapitalTombstone[]
+  ) => void;
 }
 
 const now = () => new Date().toISOString();
@@ -84,13 +104,23 @@ function hydrateCapitalState(persisted: unknown, current: CapitalState): Capital
         typeof expense.vendor_name === 'string' && (expense.payment_method === 'cash' || expense.payment_method === 'bank' || expense.payment_method === 'credit') &&
         typeof expense.category === 'string' && isValidDate(expense.expense_date) && isValidDate(expense.created_at))
     : [];
+  const capitalTombstones = Array.isArray(saved.capitalTombstones)
+    ? saved.capitalTombstones.filter((t): t is CapitalTombstone =>
+        Boolean(t) && (t.entity === 'CAPITAL_POOL' || t.entity === 'CAPITAL_EXPENSE') &&
+        typeof t.id === 'string' && typeof t.deleted_at === 'number')
+    : [];
   return {
     ...current,
-    capitalPools,
+    capitalPools: capitalPools.map(pool => ({
+      ...pool,
+      updated_at: isValidDate(pool.updated_at) ? pool.updated_at : pool.created_at,
+    })),
     capitalExpenses: capitalExpenses.map(expense => ({
       ...expense,
       total_cost: Number((expense.quantity * expense.unit_price).toFixed(2)),
+      updated_at: isValidDate(expense.updated_at) ? expense.updated_at : expense.created_at,
     })),
+    capitalTombstones,
   };
 }
 
@@ -102,6 +132,7 @@ export const useCapitalStore = create<CapitalState>()(
     (set, get) => ({
       capitalPools: [],
       capitalExpenses: [],
+      capitalTombstones: [],
 
       // ── Pool CRUD ──
       addCapitalPool: (title, total_budget, description, start_date) => {
@@ -110,7 +141,7 @@ export const useCapitalStore = create<CapitalState>()(
         set(s => ({
           capitalPools: [
             ...s.capitalPools,
-            { id, title: title.trim(), total_budget, description: description.trim(), start_date: start_date ?? now(), created_at: now() },
+            { id, title: title.trim(), total_budget: roundMoney(total_budget), description: description.trim(), start_date: start_date ?? now(), created_at: now(), updated_at: now() },
           ],
         }));
         return id;
@@ -122,19 +153,28 @@ export const useCapitalStore = create<CapitalState>()(
           capitalPools: s.capitalPools.map(p => {
             if (p.id !== id) return p;
             const title = data.title === undefined ? p.title : data.title.trim();
-            const total_budget = data.total_budget ?? p.total_budget;
-            return title && isFinitePositive(total_budget)
-              ? { ...p, ...data, title, total_budget, description: data.description?.trim() ?? p.description }
+            const total_budget = roundMoney(data.total_budget ?? p.total_budget);
+            const start_date = data.start_date ?? p.start_date;
+            return title && isFinitePositive(total_budget) && isLedgerDate(start_date)
+              ? { ...p, title, total_budget, start_date, description: data.description?.trim() ?? p.description, updated_at: now() }
               : p;
           }),
         }));
       },
 
       deleteCapitalPool: id =>
-        set(s => ({
-          capitalPools: s.capitalPools.filter(p => p.id !== id),
-          capitalExpenses: s.capitalExpenses.filter(e => e.pool_id !== id),
-        })),
+        set(s => {
+          const doomed = s.capitalExpenses.filter(e => e.pool_id === id);
+          return {
+            capitalPools: s.capitalPools.filter(p => p.id !== id),
+            capitalExpenses: s.capitalExpenses.filter(e => e.pool_id !== id),
+            capitalTombstones: [
+              ...s.capitalTombstones,
+              { entity: 'CAPITAL_POOL' as const, id, deleted_at: Date.now() },
+              ...doomed.map(e => ({ entity: 'CAPITAL_EXPENSE' as const, id: e.id, deleted_at: Date.now() })),
+            ],
+          };
+        }),
 
       // ── Expense CRUD ──
       // total_cost is enforced here as quantity × unit_price (PRD form-validation rule)
@@ -150,13 +190,14 @@ export const useCapitalStore = create<CapitalState>()(
               pool_id,
               item_name: item_name.trim(),
               quantity,
-              unit_price,
-              total_cost: parseFloat((quantity * unit_price).toFixed(2)),
+              unit_price: roundMoney(unit_price),
+              total_cost: roundMoney(quantity * roundMoney(unit_price)),
               vendor_name: vendor_name.trim(),
               payment_method,
               category: category.trim(),
               expense_date: expense_date ?? now(),
               created_at: now(),
+              updated_at: now(),
             },
           ],
         }));
@@ -166,24 +207,33 @@ export const useCapitalStore = create<CapitalState>()(
         set(s => ({
           capitalExpenses: s.capitalExpenses.map(e => {
             if (e.id !== id) return e;
-            const updated = { ...e, ...data, item_name: data.item_name?.trim() ?? e.item_name, vendor_name: data.vendor_name?.trim() ?? e.vendor_name, category: data.category?.trim() ?? e.category };
+            const updated = { ...e, ...data, item_name: data.item_name?.trim() ?? e.item_name, vendor_name: data.vendor_name?.trim() ?? e.vendor_name, category: data.category?.trim() ?? e.category, unit_price: roundMoney(data.unit_price ?? e.unit_price) };
             if (!updated.item_name || !updated.category || !isFinitePositive(updated.quantity) || !isFiniteNonNegative(updated.unit_price) ||
-                !['cash', 'bank', 'credit'].includes(updated.payment_method) || !isValidDate(updated.expense_date)) return e;
+                !['cash', 'bank', 'credit'].includes(updated.payment_method) || !isLedgerDate(updated.expense_date) ||
+                !Number.isFinite(updated.quantity * updated.unit_price)) return e;
             // Re-enforce total_cost on any qty/price change
-            updated.total_cost = parseFloat((updated.quantity * updated.unit_price).toFixed(2));
-            return updated;
+            updated.total_cost = roundMoney(updated.quantity * updated.unit_price);
+            return { ...updated, id: e.id, pool_id: e.pool_id, created_at: e.created_at, updated_at: now() };
           }),
         })),
 
       deleteCapitalExpense: id =>
         set(s => ({
           capitalExpenses: s.capitalExpenses.filter(e => e.id !== id),
+          capitalTombstones: [
+            ...s.capitalTombstones,
+            { entity: 'CAPITAL_EXPENSE' as const, id, deleted_at: Date.now() },
+          ],
         })),
+
+      replaceCapitalFromSync: (pools, expenses, tombstones) => {
+        set({ capitalPools: pools, capitalExpenses: expenses, capitalTombstones: tombstones });
+      },
     }),
     {
       name: 'hisabkitab-capital-pools',
       storage: createJSONStorage(() => AsyncStorage),
-      version: 1,
+      version: 2,
       merge: hydrateCapitalState,
     }
   )

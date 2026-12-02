@@ -1,15 +1,25 @@
-import React, { useState, useCallback, useMemo } from 'react';
-import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity, Modal,
-  TextInput, Alert, KeyboardAvoidingView, Platform, ScrollView,
-} from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useCapitalStore, CapitalExpense, PaymentMethod } from '../../store/capitalStore';
-import { useCapitalPoolSummary } from '../../hooks/useCapitalPool';
-import { COLORS } from '../../theme';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform, ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { LedgerEditModal } from '../../components/LedgerEditModal';
 import { SearchBar } from '../../components/SearchBar';
+import { useCapitalPoolSummary } from '../../hooks/useCapitalPool';
+import { CapitalExpense, CapitalPool, PaymentMethod, useCapitalStore } from '../../store/capitalStore';
+import { COLORS } from '../../theme';
 import { exportCapitalPoolLedgerPDF, exportCapitalPoolLedgerXLSX } from '../../utils/exportLedger';
+import { isLedgerDateInput } from '../../utils/ledgerValidation';
 
 const EXPENSE_CATEGORIES = ['Materials', 'Labour', 'Equipment', 'Transport', 'Finishing', 'Electrical', 'Plumbing', 'Other'];
 const PAYMENT_METHODS: { key: PaymentMethod; label: string; icon: string }[] = [
@@ -22,14 +32,12 @@ function fmt(n: number) {
   return n.toLocaleString('en-PK', { maximumFractionDigits: 0 });
 }
 
-function isValidDateInput(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
-}
-
 /* ────────────────────────────────────────── */
 /* Expense Row                               */
 /* ────────────────────────────────────────── */
-const ExpenseRow = React.memo(({ item, onDelete }: { item: CapitalExpense; onDelete: () => void }) => (
+const ExpenseRow = React.memo(({ item, onDelete, onEdit }: {
+  item: CapitalExpense; onDelete: () => void; onEdit: () => void;
+}) => (
   <View style={styles.expRow}>
     <View style={{ flex: 1 }}>
       <View style={styles.expRowTop}>
@@ -50,9 +58,14 @@ const ExpenseRow = React.memo(({ item, onDelete }: { item: CapitalExpense; onDel
         <Text style={styles.expDate}>{item.expense_date?.slice(0, 10)}</Text>
       </View>
     </View>
-    <TouchableOpacity onPress={onDelete} style={styles.deleteBtn}>
-      <MaterialIcons name="delete-outline" size={18} color={COLORS.textMuted} />
-    </TouchableOpacity>
+    <View>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Edit expense" onPress={onEdit} style={styles.editBtn}>
+        <MaterialIcons name="edit" size={20} color={COLORS.poolBudget} />
+      </TouchableOpacity>
+      <TouchableOpacity onPress={onDelete} style={styles.deleteBtn}>
+        <MaterialIcons name="delete-outline" size={18} color={COLORS.textMuted} />
+      </TouchableOpacity>
+    </View>
   </View>
 ));
 
@@ -61,14 +74,25 @@ const ExpenseRow = React.memo(({ item, onDelete }: { item: CapitalExpense; onDel
 /* ────────────────────────────────────────── */
 export default function CapitalPoolScreen() {
   const { poolId } = useLocalSearchParams<{ poolId: string }>();
-  const router = useRouter();
+  const pool = useCapitalStore(s => s.capitalPools.find(p => p.id === poolId));
+  // Keep the editor's hooks unconditional across hydration and ledger deletion.
+  if (!pool) {
+    return <View style={[styles.container, styles.notFound]}>
+      <Text style={{ color: COLORS.textSecondary }}>Pool not found.</Text>
+    </View>;
+  }
+  return <CapitalPoolEditor key={pool.id} pool={pool} />;
+}
 
-  const pool               = useCapitalStore(s => s.capitalPools.find(p => p.id === poolId));
+function CapitalPoolEditor({ pool }: { pool: CapitalPool }) {
+  const router = useRouter();
+  const poolId = pool.id;
+  const updateCapitalExpense = useCapitalStore(s => s.updateCapitalExpense);
   const addCapitalExpense  = useCapitalStore(s => s.addCapitalExpense);
   const deleteCapitalExpense = useCapitalStore(s => s.deleteCapitalExpense);
   const deleteCapitalPool  = useCapitalStore(s => s.deleteCapitalPool);
 
-  const summary = useCapitalPoolSummary(poolId ?? '');
+  const summary = useCapitalPoolSummary(poolId);
 
   const [modalVisible, setModalVisible]   = useState(false);
   const [itemName, setItemName]           = useState('');
@@ -79,49 +103,60 @@ export default function CapitalPoolScreen() {
   const [category, setCategory]           = useState('Materials');
   const [expDate, setExpDate]             = useState(new Date().toISOString().slice(0, 10));
 
-  // Derived total cost display (live preview)
-  const previewTotal = (() => {
-    const q = parseFloat(quantity);
-    const p = parseFloat(unitPrice);
-    return Number.isFinite(q) && Number.isFinite(p) ? q * p : null;
-  })();
+  const [editing, setEditing] = useState<CapitalExpense | null>(null);
+  const [editingLedger, setEditingLedger] = useState(false);
 
-  if (!pool) {
-    return (
-      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
-        <Text style={{ color: COLORS.textSecondary }}>Pool not found.</Text>
-      </View>
-    );
-  }
+  // Match the store's quantity × price calculation, including cents.
+  const previewTotal = (() => {
+    const q = Number(quantity);
+    const p = Number(unitPrice);
+    return quantity.trim() && unitPrice.trim() && q > 0 && p >= 0 && Number.isFinite(q * p)
+      ? Number((q * p).toFixed(2)) : null;
+  })();
 
   const pct = summary.percentUsed;
   const barColor = summary.isOverBudget ? COLORS.loss : summary.isWarning ? COLORS.warning : COLORS.profit;
 
   const resetForm = () => {
-    setItemName(''); setQuantity(''); setUnitPrice('');
+    setEditing(null); setItemName(''); setQuantity(''); setUnitPrice('');
     setVendorName(''); setPayMethod('cash'); setCategory('Materials');
     setExpDate(new Date().toISOString().slice(0, 10));
   };
+
+  const closeForm = () => { setModalVisible(false); resetForm(); };
+  const openEdit = useCallback((expense: CapitalExpense) => {
+    setEditing(expense); setItemName(expense.item_name); setQuantity(String(expense.quantity));
+    setUnitPrice(String(expense.unit_price)); setVendorName(expense.vendor_name);
+    setPayMethod(expense.payment_method); setCategory(expense.category);
+    setExpDate(expense.expense_date.slice(0, 10)); setModalVisible(true);
+  }, []);
 
   const handleAdd = () => {
     if (!itemName.trim()) { Alert.alert('Required', 'Item name is required.'); return; }
     const q = Number(quantity);
     const p = Number(unitPrice);
     if (!Number.isFinite(q) || q <= 0) { Alert.alert('Invalid', 'Enter a valid quantity.'); return; }
-    if (!Number.isFinite(p) || p < 0) { Alert.alert('Invalid', 'Enter a valid unit price.'); return; }
-    if (!isValidDateInput(expDate)) { Alert.alert('Invalid', 'Enter a valid date in YYYY-MM-DD format.'); return; }
+    if (!unitPrice.trim() || !Number.isFinite(p) || p < 0 || !Number.isFinite(q * p)) { Alert.alert('Invalid', 'Enter a valid unit price and total.'); return; }
+    if (!category.trim()) { Alert.alert('Required', 'Category is required.'); return; }
+    if (!isLedgerDateInput(expDate)) { Alert.alert('Invalid', 'Enter a valid date in YYYY-MM-DD format.'); return; }
 
     const computedTotal = parseFloat((q * p).toFixed(2));
 
-    // PRD validation: quantity × unit_price must equal total_cost
-    // (Store enforces this; we just show a clear message if inputs are bad)
-    addCapitalExpense(poolId!, itemName.trim(), q, p, vendorName.trim(), payMethod, category, expDate);
-
-    if (summary.totalSpent + computedTotal > pool.total_budget * 0.8 && summary.totalSpent <= pool.total_budget * 0.8) {
-      Alert.alert('⚠️ Budget Warning', 'This pool has now exceeded 80% of its allocated budget.');
+    const existing = editing ? useCapitalStore.getState().capitalExpenses.find(e => e.id === editing.id && e.pool_id === poolId) : undefined;
+    if (editing && !existing) { Alert.alert('Unavailable', 'This expense has been deleted.'); return; }
+    if (existing) {
+      updateCapitalExpense(existing.id, { item_name: itemName, quantity: q, unit_price: p,
+        vendor_name: vendorName, payment_method: payMethod, category,
+        expense_date: expDate === existing.expense_date.slice(0, 10) ? existing.expense_date : expDate });
+    } else {
+      addCapitalExpense(poolId, itemName.trim(), q, p, vendorName.trim(), payMethod, category, expDate);
     }
-    resetForm();
-    setModalVisible(false);
+
+    const newSpent = summary.totalSpent - (existing?.total_cost ?? 0) + computedTotal;
+    if (newSpent > pool.total_budget * 0.8 && summary.totalSpent <= pool.total_budget * 0.8) {
+      Alert.alert('Budget Warning', 'This pool has now exceeded 80% of its allocated budget.');
+    }
+    closeForm();
   };
 
   const confirmDeletePool = () =>
@@ -133,6 +168,7 @@ export default function CapitalPoolScreen() {
   const renderExpense = useCallback(({ item }: { item: CapitalExpense }) => (
     <ExpenseRow
       item={item}
+      onEdit={() => openEdit(item)}
       onDelete={() =>
         Alert.alert('Delete?', 'Remove this expense?', [
           { text: 'Cancel', style: 'cancel' },
@@ -140,7 +176,7 @@ export default function CapitalPoolScreen() {
         ])
       }
     />
-  ), [deleteCapitalExpense]);
+  ), [deleteCapitalExpense, openEdit]);
 
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -168,7 +204,10 @@ export default function CapitalPoolScreen() {
           <Text style={styles.poolTitle}>{pool.title}</Text>
           {pool.description ? <Text style={styles.poolDesc}>{pool.description}</Text> : null}
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={styles.headerActions}>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Edit capital pool" onPress={() => setEditingLedger(true)} style={styles.editBtn}>
+            <MaterialIcons name="edit" size={22} color={COLORS.poolBudget} />
+          </TouchableOpacity>
           <TouchableOpacity onPress={() => exportCapitalPoolLedgerPDF(pool, summary.expenses)} style={{ padding: 6 }}>
             <MaterialIcons name="picture-as-pdf" size={22} color="#A7F3D0" />
           </TouchableOpacity>
@@ -261,38 +300,48 @@ export default function CapitalPoolScreen() {
       />
 
       {/* ── FAB ── */}
-      <TouchableOpacity style={styles.fab} onPress={() => setModalVisible(true)}>
+      <TouchableOpacity style={styles.fab} onPress={() => { resetForm(); setModalVisible(true); }}>
         <MaterialIcons name="add" size={26} color="#FFF" />
       </TouchableOpacity>
 
-      {/* ── Add Expense Modal ── */}
-      <Modal visible={modalVisible} transparent animationType="slide">
+      {editingLedger && <LedgerEditModal kind="capital" ledger={pool} onClose={() => setEditingLedger(false)} />}
+
+      {/* Shared create/edit expense form; capital remains expense-only. */}
+      <Modal visible={modalVisible} transparent animationType="slide" onRequestClose={closeForm}>
         <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView contentContainerStyle={styles.overlayScroll} keyboardShouldPersistTaps="handled">
             <View style={styles.modalBox}>
-              <Text style={styles.modalTitle}>Log Expense</Text>
+              <Text style={styles.modalTitle}>{editing ? 'Edit Expense' : 'Log Expense'}</Text>
 
-              <TextInput style={styles.input} placeholder="Item Name *" placeholderTextColor={COLORS.textSecondary}
+              <Text style={styles.inputLabel}>Item name</Text>
+              <TextInput accessibilityLabel="Item name" style={styles.input} placeholder="Item Name *" placeholderTextColor={COLORS.textSecondary}
                 value={itemName} onChangeText={setItemName} />
 
               <View style={styles.rowInputs}>
-                <TextInput style={[styles.input, styles.halfInput]} placeholder="Quantity *"
-                  placeholderTextColor={COLORS.textSecondary} keyboardType="numeric"
-                  value={quantity} onChangeText={setQuantity} />
-                <TextInput style={[styles.input, styles.halfInput]} placeholder="Unit Price (₨) *"
-                  placeholderTextColor={COLORS.textSecondary} keyboardType="numeric"
-                  value={unitPrice} onChangeText={setUnitPrice} />
+                <View style={styles.halfInput}>
+                  <Text style={styles.inputLabel}>Quantity</Text>
+                  <TextInput accessibilityLabel="Quantity" style={styles.input} placeholder="Quantity *"
+                    placeholderTextColor={COLORS.textSecondary} keyboardType="numeric"
+                    value={quantity} onChangeText={setQuantity} />
+                </View>
+                <View style={styles.halfInput}>
+                  <Text style={styles.inputLabel}>Unit price (₨)</Text>
+                  <TextInput accessibilityLabel="Unit price" style={styles.input} placeholder="Unit Price (₨) *"
+                    placeholderTextColor={COLORS.textSecondary} keyboardType="numeric"
+                    value={unitPrice} onChangeText={setUnitPrice} />
+                </View>
               </View>
 
               {/* Live total cost preview */}
               <View style={styles.totalPreview}>
                 <Text style={styles.totalPreviewLabel}>Total Cost =</Text>
                 <Text style={[styles.totalPreviewValue, { color: previewTotal !== null ? COLORS.loss : COLORS.textMuted }]}>
-                  {previewTotal !== null ? `₨${fmt(previewTotal)}` : '—'}
+                  {previewTotal !== null ? `₨${previewTotal.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
                 </Text>
               </View>
 
-              <TextInput style={styles.input} placeholder="Vendor Name (optional)"
+              <Text style={styles.inputLabel}>Vendor name (optional)</Text>
+              <TextInput accessibilityLabel="Vendor name" style={styles.input} placeholder="Vendor Name (optional)"
                 placeholderTextColor={COLORS.textSecondary} value={vendorName} onChangeText={setVendorName} />
 
               {/* Category */}
@@ -309,6 +358,9 @@ export default function CapitalPoolScreen() {
                 </View>
               </ScrollView>
 
+              <TextInput accessibilityLabel="Category" style={styles.input} placeholder="Category *"
+                placeholderTextColor={COLORS.textSecondary} value={category} onChangeText={setCategory} />
+
               {/* Payment Method */}
               <Text style={styles.inputLabel}>Payment Method</Text>
               <View style={styles.payRow}>
@@ -323,15 +375,16 @@ export default function CapitalPoolScreen() {
                 ))}
               </View>
 
-              <TextInput style={[styles.input, { marginTop: 12 }]} placeholder="Date (YYYY-MM-DD)"
+              <Text style={[styles.inputLabel, { marginTop: 12 }]}>Date (YYYY-MM-DD)</Text>
+              <TextInput accessibilityLabel="Expense date" style={styles.input} placeholder="Date (YYYY-MM-DD)"
                 placeholderTextColor={COLORS.textSecondary} value={expDate} onChangeText={setExpDate} />
 
               <View style={styles.modalActions}>
-                <TouchableOpacity style={styles.cancelBtn} onPress={() => { resetForm(); setModalVisible(false); }}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={closeForm}>
                   <Text style={styles.cancelBtnText}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.saveBtn} onPress={handleAdd}>
-                  <Text style={styles.saveBtnText}>Log Expense</Text>
+                  <Text style={styles.saveBtnText}>{editing ? 'Save Changes' : 'Log Expense'}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -345,6 +398,9 @@ export default function CapitalPoolScreen() {
 /* ────────────────────────────────────────── */
 const styles = StyleSheet.create({
   container:      { flex: 1, backgroundColor: COLORS.background },
+  notFound:       { justifyContent: 'center', alignItems: 'center' },
+  editBtn:        { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  headerActions:  { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: 100 },
   poolHeader:     { flexDirection: 'row', alignItems: 'flex-start', padding: 16, gap: 12 },
   poolTitle:      { fontSize: 20, fontWeight: '800', color: COLORS.textPrimary },
   poolDesc:       { fontSize: 13, color: COLORS.textSecondary, marginTop: 4 },
@@ -377,7 +433,7 @@ const styles = StyleSheet.create({
   expItemName:    { fontSize: 15, fontWeight: '700', color: COLORS.textPrimary, flex: 1, marginRight: 8 },
   expTotalCost:   { fontSize: 16, fontWeight: 'bold' },
   expMeta:        { fontSize: 12, color: COLORS.textSecondary, marginBottom: 6 },
-  expTags:        { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  expTags:        { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   expTag:         { backgroundColor: '#1E2D42', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
   expTagText:     { fontSize: 11, color: COLORS.textSecondary, fontWeight: '600' },
   expDate:        { fontSize: 11, color: COLORS.textMuted },

@@ -9,6 +9,7 @@ import { useGoogleSignIn } from '../hooks/useGoogleSignIn';
 import { SyncEngine } from '../sync';
 import { secureCredentials } from '../services/secure-credentials';
 import { MaterialIcons } from '@expo/vector-icons';
+import { trySetAppLock } from '../components/app-lock-gate';
 
 export default function ProfileScreen() {
   const profile = useAppStore(s => s.profile);
@@ -142,16 +143,16 @@ export default function ProfileScreen() {
         <View style={styles.setting}>
           <View style={styles.settingText}>
             <Text style={styles.title}>App lock</Text>
-            <Text style={styles.note}>Require device authentication on launch</Text>
+            <Text style={styles.note}>Require device authentication on launch. Screen gate only – it does not encrypt stored ledger data.</Text>
           </View>
-          <Switch value={locked} onValueChange={setLocked} trackColor={{ true: '#10B981' }} />
+          <Switch value={locked} onValueChange={value => void trySetAppLock(value, setLocked)} trackColor={{ true: '#10B981' }} />
         </View>
 
         {/* ── Data Info ── */}
         <View style={styles.data}>
           <Text style={styles.title}>Data parameters</Text>
           <Text style={styles.note}>
-            Ledger data is stored locally and included in the secure sharing workflow when enabled.
+            Ledger data is stored locally as unencrypted JSON. When Drive sync is enabled, the snapshot file is sent to your Google Drive; only the Drive token is stored encrypted in SecureStore.
           </Text>
         </View>
 

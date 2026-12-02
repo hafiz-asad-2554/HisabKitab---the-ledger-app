@@ -52,4 +52,6 @@ export const SHADOWS = {
   },
 };
 
-export const FONT_FAMILY = 'Inter'; // loaded via expo-font
+// No custom font is bundled or loaded (no useFonts call, no Inter file
+// in assets), so screens use the system font. Do not claim Inter here.
+export const FONT_FAMILY = undefined;

@@ -12,43 +12,52 @@ export default function NotificationsScreen() {
   const markAllRead = useAppStore(s => s.markAllNotificationsRead);
   const resolveNotification = useAppStore(s => s.resolveNotification);
   const clearNotifications = useAppStore(s => s.clearNotifications);
-  const addTransaction = useAppStore(s => s.addTransaction);
-  const addCropRecord = useAppStore(s => s.addCropRecord);
+  const applyContactChange = useAppStore(s => s.applyContactChange);
+  const applyTransactionChange = useAppStore(s => s.applyTransactionChange);
+  const applyCropRecordChange = useAppStore(s => s.applyCropRecordChange);
 
   /* ── Approve Change Request ── */
+  // Old behaviour applied every payload item with addTransaction /
+  // addCropRecord, ignoring action (CREATE/UPDATE/DELETE), ignoring
+  // CONTACT changes, and dropping requester IDs – so an UPDATE became a
+  // duplicate CREATE and a DELETE was silently ignored, yet the
+  // notification was still marked APPROVED.
+  //
+  // New behaviour: validate and apply every change through the store's
+  // id-preserving apply* methods. If ANY change fails, nothing is marked
+  // approved and the user sees exactly which change failed. There is
+  // still no remote transport in this app – these are local change
+  // requests – so the copy says so instead of implying a server workflow.
   const handleApprove = async (n: AppNotification) => {
     if (!n.payload) return;
-
-    // Apply the changes to owner's local master store
+    const failures: string[] = [];
     for (const change of n.payload.changes) {
-      if (change.entity_type === 'TRANSACTION' && change.data) {
-        addTransaction(
-          change.data.person_id,
-          change.data.description,
-          change.data.given_amount,
-          change.data.taken_amount,
-          change.data.custom_transaction_date
-        );
-      } else if (change.entity_type === 'CROP_RECORD' && change.data) {
-        addCropRecord(
-          change.data.crop_id,
-          change.data.category,
-          change.data.description,
-          change.data.amount,
-          change.data.type,
-          change.data.date
+      let ok = false;
+      if (change.entity_type === 'CONTACT') ok = applyContactChange(change);
+      else if (change.entity_type === 'TRANSACTION') ok = applyTransactionChange(change);
+      else if (change.entity_type === 'CROP_RECORD') ok = applyCropRecordChange(change);
+      if (!ok) {
+        failures.push(
+          change.entity_type === 'CONTACT' || change.entity_type === 'TRANSACTION' || change.entity_type === 'CROP_RECORD'
+            ? `${change.entity_type} ${change.action} (${change.entity_id}) could not be applied – parent missing or data invalid.`
+            : `Unsupported entity ${change.entity_type} (${change.entity_id}).`
         );
       }
     }
 
+    if (failures.length > 0) {
+      Alert.alert(
+        'Approval not completed',
+        `No changes were marked approved because ${failures.length} change(s) failed:\n\n${failures.join('\n')}\n\nFix the data and try again. Your ledger was left unchanged for the failed changes.`
+      );
+      return;
+    }
+
     resolveNotification(n.notification_id, 'APPROVED');
-
-    // Trigger sync to update master ledger on Google Drive
     void SyncEngine.syncNow();
-
     Alert.alert(
       'Change Approved',
-      `The requested changes from ${n.payload.requester_email} have been merged into your master ledger and synced to Google Drive.`
+      `The requested changes from ${n.payload.requester_email} have been applied to your local ledger and a Drive sync was triggered.`
     );
   };
 
@@ -102,7 +111,6 @@ export default function NotificationsScreen() {
 
         <Text style={styles.message}>{item.message}</Text>
 
-        {/* Change Request Approval / Denial Workflow */}
         {item.type === 'SYNC_CHANGE_REQUEST' && item.payload && !item.resolved && (
           <View style={styles.actionRow}>
             <TouchableOpacity
@@ -120,7 +128,6 @@ export default function NotificationsScreen() {
           </View>
         )}
 
-        {/* Show Resolution Status */}
         {item.resolved && (
           <View
             style={[
@@ -144,7 +151,6 @@ export default function NotificationsScreen() {
 
   return (
     <View style={styles.page}>
-      {/* Action Header */}
       <View style={styles.topActions}>
         <TouchableOpacity onPress={markAllRead}>
           <Text style={styles.actionText}>Mark all as read</Text>
@@ -164,7 +170,7 @@ export default function NotificationsScreen() {
             <MaterialIcons name="notifications-none" size={48} color="#475569" />
             <Text style={styles.emptyTitle}>No Notifications</Text>
             <Text style={styles.emptyText}>
-              Shared ledger access requests and owner approval updates will appear here.
+              Shared ledger access requests and owner approval updates will appear here. Approval requests in this app are local – there is no server or push delivery yet.
             </Text>
           </View>
         }

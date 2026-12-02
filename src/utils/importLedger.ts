@@ -46,6 +46,12 @@ const COLUMN_MAP: Record<string, string> = {
 
   // amount (capital / project sheets – single amount column)
   'amount': 'amount',
+  'budget': 'budget',
+  'total budget': 'budget',
+  'total budget [rs.]': 'budget',
+  'acers': 'acreage',
+  'acres': 'acreage',
+  'acreage': 'acreage',
 
   // agriculture cost columns
   'khad / fertilizer [rs.]': 'fertilizer',
@@ -256,6 +262,13 @@ export interface ImportResult {
   cropsImported: number;
   transactionsImported: number;
   cropRecordsImported: number;
+  // Separate counters – business parties / capital pools used to be
+  // folded into contactsImported, so the success message lied about
+  // how many contacts were actually created.
+  businessPartiesImported: number;
+  businessTransactionsImported: number;
+  capitalPoolsImported: number;
+  capitalExpensesImported: number;
   sheetsProcessed: number;
   sheetsSkipped: string[];
   warnings: string[];
@@ -287,6 +300,10 @@ export async function importWorkbook(): Promise<ImportResult> {
     cropsImported: 0,
     transactionsImported: 0,
     cropRecordsImported: 0,
+    businessPartiesImported: 0,
+    businessTransactionsImported: 0,
+    capitalPoolsImported: 0,
+    capitalExpensesImported: 0,
     sheetsProcessed: 0,
     sheetsSkipped: [],
     warnings: [],
@@ -334,7 +351,11 @@ export async function importWorkbook(): Promise<ImportResult> {
       result.contactsImported > 0 ||
       result.cropsImported > 0 ||
       result.transactionsImported > 0 ||
-      result.cropRecordsImported > 0;
+      result.cropRecordsImported > 0 ||
+      result.businessPartiesImported > 0 ||
+      result.businessTransactionsImported > 0 ||
+      result.capitalPoolsImported > 0 ||
+      result.capitalExpensesImported > 0;
 
     return result;
   } catch (err) {
@@ -468,13 +489,23 @@ async function importPersonalSheet(
 
       const given = parseAmount(mapped.amount_in);
       const taken = parseAmount(mapped.amount_out);
+      if (given < 0 || taken < 0) {
+        result.warnings.push(`Sheet "${sheetName}": row "${desc}" skipped – negative amount(s) are not valid for a personal transaction.`);
+        continue;
+      }
       if (given === 0 && taken === 0) continue;
 
       const rawDate = mapped.date;
-      const dateStr = parseDate(rawDate) ?? new Date().toISOString();
+      const parsedDate = parseDate(rawDate);
+      if (!parsedDate) {
+        result.warnings.push(`Sheet "${sheetName}": row "${desc}" skipped – no usable date in the source row (a date is not invented).`);
+        continue;
+      }
 
-      useAppStore.getState().addTransaction(contact.person_id, desc, given, taken, dateStr);
-      txImported++;
+      const before = useAppStore.getState().contacts.find(c => c.person_id === contact.person_id)?.transactions.length ?? 0;
+      useAppStore.getState().addTransaction(contact.person_id, desc, given, taken, parsedDate);
+      const after = useAppStore.getState().contacts.find(c => c.person_id === contact.person_id)?.transactions.length ?? 0;
+      if (after > before) txImported++;
     } catch (rowErr) {
       result.errors.push(
         `Row error in personal sheet "${sheetName}": ${
@@ -511,7 +542,10 @@ async function importBusinessSheet(
     party = useBusinessStore.getState().parties.find(
       p => p.name.toLowerCase() === partyName.toLowerCase()
     );
-    if (party) result.contactsImported++;
+    if (party) {
+      result.businessPartiesImported++;
+      result.warnings.push(`Business sheet "${sheetName}": party type was not in the source, so it was created as a customer – check and change it to supplier if needed.`);
+    }
   }
 
   if (!party) {
@@ -536,10 +570,18 @@ async function importBusinessSheet(
 
       const amountIn = parseAmount(mapped.amount_in);   // Jama
       const amountOut = parseAmount(mapped.amount_out); // Naam
+      if (amountIn < 0 || amountOut < 0) {
+        result.warnings.push(`Business sheet "${sheetName}": row "${desc}" skipped – negative amount(s) are not valid.`);
+        continue;
+      }
       if (amountIn === 0 && amountOut === 0) continue;
 
       const rawDate = mapped.date;
-      const dateStr = parseDate(rawDate) ?? new Date().toISOString();
+      const dateStr = parseDate(rawDate);
+      if (!dateStr) {
+        result.warnings.push(`Business sheet "${sheetName}": row "${desc}" skipped – no usable date in the source row (a date is not invented).`);
+        continue;
+      }
 
       if (amountIn > 0) {
         useBusinessStore.getState().addBizTransaction(party.id, 'income', amountIn, 'Sales/Income', desc, dateStr);
@@ -558,7 +600,7 @@ async function importBusinessSheet(
     }
   }
 
-  result.transactionsImported += txImported;
+  result.businessTransactionsImported += txImported;
   result.sheetsProcessed++;
 }
 
@@ -581,9 +623,24 @@ async function importCapitalSheet(
   );
 
   if (!pool) {
-    const poolId = capStore.addCapitalPool(poolTitle, 100000, 'Imported Capital Pool Project');
+    // Use a budget from the source rows when one is present. Otherwise
+    // say so loudly: the old code silently invented 100,000, which made
+    // reports look complete with a budget that never existed.
+    let sourceBudget: number | undefined;
+    for (const row of dataRows) {
+      const mapped = mapRow(row, colMap);
+      const b = parseAmount(mapped.budget);
+      if (b > 0) {
+        sourceBudget = b;
+        break;
+      }
+    }
+    if (!sourceBudget) {
+      result.warnings.push(`Capital sheet "${sheetName}": no budget found in the source, so the pool was created with a placeholder budget of 100,000. Edit the pool budget – do not trust this number.`);
+    }
+    const poolId = capStore.addCapitalPool(poolTitle, sourceBudget ?? 100000, 'Imported Capital Pool Project');
     pool = useCapitalStore.getState().capitalPools.find(p => p.id === poolId);
-    if (pool) result.contactsImported++;
+    if (pool) result.capitalPoolsImported++;
   }
 
   if (!pool) {
@@ -603,10 +660,18 @@ async function importCapitalSheet(
       if (!desc) continue;
 
       const amount = parseAmount(mapped.amount);
+      if (amount < 0) {
+        result.warnings.push(`Capital sheet "${sheetName}": row "${desc}" skipped – negative amount is not valid.`);
+        continue;
+      }
       if (amount <= 0) continue;
 
       const rawDate = mapped.date;
-      const dateStr = parseDate(rawDate) ?? new Date().toISOString();
+      const dateStr = parseDate(rawDate);
+      if (!dateStr) {
+        result.warnings.push(`Capital sheet "${sheetName}": row "${desc}" skipped – no usable date in the source row (a date is not invented).`);
+        continue;
+      }
 
       useCapitalStore.getState().addCapitalExpense(
         pool.id,
@@ -628,7 +693,7 @@ async function importCapitalSheet(
     }
   }
 
-  result.transactionsImported += txImported;
+  result.capitalExpensesImported += txImported;
   result.sheetsProcessed++;
 }
 
@@ -660,7 +725,22 @@ async function importAgricultureSheet(
     .crops.find(c => c.crop_name.toLowerCase() === cropName.toLowerCase());
 
   if (!crop) {
-    store.addCrop(cropName, 1);
+    // Acreage from the source when present; otherwise say so, instead
+    // of silently inventing 1 acre.
+    let sourceAcreage: number | undefined;
+    for (const row of dataRows) {
+      const mapped = mapRow(row, colMap);
+      const a = parseAmount(mapped.acreage);
+      if (a > 0) {
+        sourceAcreage = a;
+        break;
+      }
+    }
+    if (!sourceAcreage) {
+      result.warnings.push(`Crop sheet "${sheetName}": no acreage found in the source, so the crop was created with 1 acre as a placeholder. Edit the acreage.`);
+    }
+    result.warnings.push(`Crop sheet "${sheetName}": cost columns are mapped to the closest app categories (fertilizer → SEEDS, labour → HARVEST, diesel → OTHER). Check the categories after import.`);
+    store.addCrop(cropName, sourceAcreage ?? 1);
     crop = useAppStore
       .getState()
       .crops.find(c => c.crop_name.toLowerCase() === cropName.toLowerCase());
@@ -717,6 +797,9 @@ async function importAgricultureSheet(
       let hasAnyAmount = false;
       for (const [field, category] of costCategories) {
         const amount = parseAmount(mapped[field]);
+        if (amount < 0) {
+          result.warnings.push(`Crop sheet "${sheetName}": row "${desc}" – negative ${field} amount skipped (negative costs are not valid).`);
+        }
         if (amount > 0 && crop) {
           useAppStore.getState().addCropRecord(
             crop.crop_id,

@@ -1,62 +1,77 @@
 import { getAuth, signInWithCredential, signOut, GoogleAuthProvider } from '@react-native-firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
-import { Alert } from 'react-native';
+import { Platform } from 'react-native';
 
 /**
- * Configure Google Sign-In with Web Client ID from Firebase Console
- * (Project ID: hisab-kitab-5480c)
+ * Native Google Sign-In + Firebase Auth.
+ *
+ * This was previously dead code (never imported) and it called
+ * hasPlayServices() unconditionally, which fails on iOS where Play
+ * Services do not exist. It now shares the same configuration as
+ * useGoogleSignIn: Web client ID, drive.file scope (so the same login
+ * can also back Drive sync), and a Play Services check on Android only.
+ *
+ * This helper is optional – Drive sync does not need Firebase Auth.
+ * It exists for callers that want a Firebase user in addition to a
+ * Drive token. Errors are thrown, not Alerted, so the caller can show
+ * them in its own UI.
  */
+const DRIVE_SCOPES = [
+  'openid',
+  'profile',
+  'email',
+  'https://www.googleapis.com/auth/drive.file',
+];
+
 export const configureGoogleSignIn = (webClientId: string) => {
   GoogleSignin.configure({
     webClientId,
     offlineAccess: true,
+    scopes: DRIVE_SCOPES,
   });
 };
 
-/**
- * Perform Google Sign-In & authenticate with Firebase Auth
- */
-export const signInWithGoogle = async (webClientId?: string) => {
+/** Drive access token for the currently signed-in native Google account. */
+export const getNativeDriveToken = async (): Promise<string | null> => {
   try {
-    if (webClientId) {
-      configureGoogleSignIn(webClientId);
-    }
-
-    // 1. Check Play Services availability
-    await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-
-    // 2. Trigger native account picker prompt
-    const response = await GoogleSignin.signIn();
-    
-    // Extract ID token from Google Sign-In response
-    const idToken = response.data?.idToken;
-    if (!idToken) {
-      throw new Error('Google Sign-In failed: No ID token returned.');
-    }
-
-    // 3. Create Firebase credential
-    const googleCredential = GoogleAuthProvider.credential(idToken);
-
-    // 4. Authenticate with Firebase Auth
-    const authInstance = getAuth();
-    const userCredential = await signInWithCredential(authInstance, googleCredential);
-    return userCredential.user;
-  } catch (error: any) {
-    console.error('[HisabKitab Firebase Auth Error]:', error);
-    Alert.alert('Sign-In Error', error.message || 'Failed to sign in with Google');
-    throw error;
+    const tokens = await GoogleSignin.getTokens();
+    return (tokens as { accessToken?: string }).accessToken ?? null;
+  } catch {
+    return null;
   }
 };
 
-/**
- * Sign out current user from Firebase & Google
- */
+export const signInWithGoogle = async (webClientId?: string) => {
+  if (webClientId) {
+    configureGoogleSignIn(webClientId);
+  }
+  // Play Services exist on Android only – never call this on iOS.
+  if (Platform.OS === 'android') {
+    await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+  }
+  const response = await GoogleSignin.signIn();
+  const idToken =
+    (response as { data?: { idToken?: string } }).data?.idToken ??
+    (response as unknown as { idToken?: string }).idToken;
+  if (!idToken) {
+    throw new Error('Google Sign-In failed: No ID token returned.');
+  }
+  const googleCredential = GoogleAuthProvider.credential(idToken);
+  const authInstance = getAuth();
+  const userCredential = await signInWithCredential(authInstance, googleCredential);
+  return userCredential.user;
+};
+
 export const signOutUser = async () => {
   try {
-    await GoogleSignin.signOut();
-    const authInstance = getAuth();
-    await signOut(authInstance);
-  } catch (error) {
-    console.error('[HisabKitab SignOut Error]:', error);
+    await GoogleSignin.revokeAccess();
+  } catch {
+    try {
+      await GoogleSignin.signOut();
+    } catch {
+      // Already signed out.
+    }
   }
+  const authInstance = getAuth();
+  await signOut(authInstance);
 };

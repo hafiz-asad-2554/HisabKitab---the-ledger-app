@@ -1,14 +1,23 @@
-import React, { useState, useMemo, useCallback } from 'react';
-import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity, Modal,
-  TextInput, Alert, KeyboardAvoidingView, Platform, ScrollView,
-} from 'react-native';
-import { useRouter } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useCapitalStore, CapitalPool } from '../../store/capitalStore';
-import { useAllPoolsSummary, useCapitalPoolSummary } from '../../hooks/useCapitalPool';
-import { COLORS } from '../../theme';
+import { useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform, ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { ContextSwitcher } from '../../components/ContextSwitcher';
+import { LedgerEditModal } from '../../components/LedgerEditModal';
+import { useAllPoolsSummary, useCapitalPoolSummary } from '../../hooks/useCapitalPool';
+import { CapitalPool, useCapitalStore } from '../../store/capitalStore';
+import { COLORS } from '../../theme';
 
 /* ────────────────────────────────────────── */
 /* Global summary banner                     */
@@ -59,7 +68,7 @@ function GlobalCapitalBanner() {
 /* ────────────────────────────────────────── */
 /* Pool Card                                 */
 /* ────────────────────────────────────────── */
-function PoolCard({ pool, onPress }: { pool: CapitalPool; onPress: () => void }) {
+function PoolCard({ pool, onPress, onEdit }: { pool: CapitalPool; onPress: () => void; onEdit: () => void }) {
   const summary = useCapitalPoolSummary(pool.id);
   const pct = summary.percentUsed;
   const barColor = summary.isOverBudget ? COLORS.loss : summary.isWarning ? COLORS.warning : COLORS.profit;
@@ -74,6 +83,10 @@ function PoolCard({ pool, onPress }: { pool: CapitalPool; onPress: () => void })
           <Text style={styles.poolTitle} numberOfLines={1}>{pool.title}</Text>
           {pool.description ? <Text style={styles.poolDesc} numberOfLines={1}>{pool.description}</Text> : null}
         </View>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Edit ${pool.title}`}
+          style={styles.editBtn} onPress={event => { event.stopPropagation(); onEdit(); }}>
+          <MaterialIcons name="edit" size={20} color={COLORS.poolBudget} />
+        </TouchableOpacity>
         {(summary.isWarning || summary.isOverBudget) && (
           <MaterialIcons
             name={summary.isOverBudget ? 'error' : 'warning'}
@@ -123,7 +136,8 @@ export default function CapitalScreen() {
   const router         = useRouter();
   const pools          = useCapitalStore(s => s.capitalPools);
   const addCapitalPool = useCapitalStore(s => s.addCapitalPool);
-  const deleteCapitalPool = useCapitalStore(s => s.deleteCapitalPool);
+  const [editingPoolId, setEditingPoolId] = useState<string | null>(null);
+  const editingPool = pools.find(pool => pool.id === editingPoolId);
 
   const [modalVisible, setModalVisible] = useState(false);
   const [title, setTitle]               = useState('');
@@ -145,7 +159,8 @@ export default function CapitalScreen() {
   };
 
   const renderPool = useCallback(({ item }: { item: CapitalPool }) => (
-    <PoolCard pool={item} onPress={() => router.push(`/capital/${item.id}` as any)} />
+    <PoolCard pool={item} onPress={() => router.push(`/capital/${item.id}` as any)}
+      onEdit={() => setEditingPoolId(item.id)} />
   ), [router]);
 
   return (
@@ -175,6 +190,9 @@ export default function CapitalScreen() {
       <TouchableOpacity style={styles.fab} onPress={() => setModalVisible(true)}>
         <MaterialIcons name="add" size={26} color="#FFF" />
       </TouchableOpacity>
+
+      {editingPool && <LedgerEditModal key={editingPool.id} kind="capital" ledger={editingPool}
+        onClose={() => setEditingPoolId(null)} />}
 
       {/* ── Add Pool Modal ── */}
       <Modal visible={modalVisible} transparent animationType="slide">
@@ -212,6 +230,7 @@ export default function CapitalScreen() {
 /* ────────────────────────────────────────── */
 const styles = StyleSheet.create({
   container:        { flex: 1, backgroundColor: COLORS.background },
+  editBtn:          { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   globalBanner:     { margin: 16, backgroundColor: '#1A1036', borderRadius: 16, padding: 18,
                       borderWidth: 1, borderColor: '#3B2D6A' },
   bannerTitle:      { fontSize: 13, fontWeight: '700', color: COLORS.textSecondary, marginBottom: 14,

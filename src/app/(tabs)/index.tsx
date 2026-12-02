@@ -9,8 +9,10 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { DeviceContact, getDeviceContact, pickDeviceContact } from '../../services/device-contacts';
 import { addContactsChangeListener } from 'expo-contacts/legacy';
 import { ContextSwitcher } from '../../components/ContextSwitcher';
+import { useResponsive } from '../../utils/responsive';
 
 export default function KhataDirectoryScreen() {
+  const { font, bannerPadding, contentPadding } = useResponsive();
   const router = useRouter();
   const contacts = useAppStore(state => state.contacts);
   const addContact = useAppStore(state => state.addContact);
@@ -211,14 +213,14 @@ export default function KhataDirectoryScreen() {
             <View
               style={[
                 styles.globalCard,
-                { backgroundColor: isNetPositive ? '#064E3B' : '#7F1D1D' },
+                { backgroundColor: isNetPositive ? '#064E3B' : '#7F1D1D', padding: bannerPadding, marginHorizontal: contentPadding },
               ]}
             >
               <Text style={styles.globalLabel}>Global Net Balance</Text>
               <Text
                 style={[
                   styles.globalAmount,
-                  { color: isNetPositive ? '#34D399' : '#FCA5A5' },
+                  { color: isNetPositive ? '#34D399' : '#FCA5A5', fontSize: font(36) },
                 ]}
               >
                 {globalBalance >= 0 ? '+' : ''}

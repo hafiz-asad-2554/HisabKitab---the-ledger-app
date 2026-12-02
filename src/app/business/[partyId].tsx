@@ -1,15 +1,25 @@
-import React, { useState, useCallback, useMemo } from 'react';
-import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity, Modal,
-  TextInput, Alert, KeyboardAvoidingView, Platform, ScrollView,
-} from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useBusinessStore, BizTxType, BusinessTransaction } from '../../store/businessStore';
-import { usePartyPnL } from '../../hooks/useBusinessLedger';
-import { COLORS } from '../../theme';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform, ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { LedgerEditModal } from '../../components/LedgerEditModal';
 import { SearchBar } from '../../components/SearchBar';
+import { usePartyPnL } from '../../hooks/useBusinessLedger';
+import { BizTxType, BusinessParty, BusinessTransaction, useBusinessStore } from '../../store/businessStore';
+import { COLORS } from '../../theme';
 import { exportBusinessPartyLedgerPDF, exportBusinessPartyLedgerXLSX } from '../../utils/exportLedger';
+import { isLedgerDateInput } from '../../utils/ledgerValidation';
 
 const TX_CATEGORIES = ['Sales', 'Purchase', 'Return', 'COGS', 'Cash In', 'Cash Out', 'Advance', 'Other'];
 const TX_TYPES: { key: BizTxType; label: string; color: string }[] = [
@@ -23,14 +33,12 @@ function fmt(n: number) {
   return n.toLocaleString('en-PK', { maximumFractionDigits: 0 });
 }
 
-function isValidDateInput(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
-}
-
 /* ────────────────────────────────────────── */
 /* Transaction Row                           */
 /* ────────────────────────────────────────── */
-const TxRow = React.memo(({ item, onDelete }: { item: BusinessTransaction; onDelete: () => void }) => {
+const TxRow = React.memo(({ item, onDelete, onEdit }: {
+  item: BusinessTransaction; onDelete: () => void; onEdit: () => void;
+}) => {
   const txMeta = TX_TYPES.find(t => t.key === item.type);
   const isPositive = item.type === 'income' || item.type === 'debit';
 
@@ -48,9 +56,14 @@ const TxRow = React.memo(({ item, onDelete }: { item: BusinessTransaction; onDel
         </Text>
         <Text style={[styles.txTypeLabel, { color: txMeta?.color ?? COLORS.accent }]}>{txMeta?.label}</Text>
       </View>
-      <TouchableOpacity onPress={onDelete} style={styles.deleteTxBtn}>
-        <MaterialIcons name="delete-outline" size={18} color={COLORS.textMuted} />
-      </TouchableOpacity>
+      <View>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Edit transaction" onPress={onEdit} style={styles.editBtn}>
+          <MaterialIcons name="edit" size={20} color={COLORS.accent} />
+        </TouchableOpacity>
+        <TouchableOpacity onPress={onDelete} style={styles.deleteTxBtn}>
+          <MaterialIcons name="delete-outline" size={18} color={COLORS.textMuted} />
+        </TouchableOpacity>
+      </View>
     </View>
   );
 });
@@ -60,14 +73,31 @@ const TxRow = React.memo(({ item, onDelete }: { item: BusinessTransaction; onDel
 /* ────────────────────────────────────────── */
 export default function BusinessPartyScreen() {
   const { partyId } = useLocalSearchParams<{ partyId: string }>();
-  const router = useRouter();
+  const party = useBusinessStore(s => s.parties.find(p => p.id === partyId));
+  // The editor mounts only once the ledger exists. Hydration/deletion cannot change hook order.
+  if (partyId === 'cash') {
+    return <BusinessLedgerEditor key="cash" />;
+  }
+  if (!party) {
+    return <View style={[styles.container, styles.notFound]}>
+      <Text style={{ color: COLORS.textSecondary }}>Party not found.</Text>
+    </View>;
+  }
+  return <BusinessLedgerEditor key={party.id} party={party} />;
+}
 
-  const party              = useBusinessStore(s => s.parties.find(p => p.id === partyId));
+// An absent party represents the existing unassigned (party_id: null) cash ledger.
+// Exported so the explicit /business/cash route can render the same editor
+// instead of relying only on the dynamic [partyId] route with partyId='cash'.
+export function BusinessLedgerEditor({ party }: { party?: BusinessParty }) {
+  const router = useRouter();
+  const partyId = party?.id ?? null;
+  const updateBizTransaction = useBusinessStore(s => s.updateBizTransaction);
   const addBizTransaction  = useBusinessStore(s => s.addBizTransaction);
   const deleteBizTransaction = useBusinessStore(s => s.deleteBizTransaction);
   const deleteParty        = useBusinessStore(s => s.deleteParty);
 
-  const { totalCredit, totalDebit, balance, txns } = usePartyPnL(partyId ?? '');
+  const { totalCredit, totalDebit, balance, txns } = usePartyPnL(partyId);
 
   const [modalVisible, setModalVisible] = useState(false);
   const [txType, setTxType]             = useState<BizTxType>('income');
@@ -76,13 +106,19 @@ export default function BusinessPartyScreen() {
   const [desc, setDesc]                 = useState('');
   const [date, setDate]                 = useState(new Date().toISOString().slice(0, 10));
 
-  if (!party) {
-    return (
-      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
-        <Text style={{ color: COLORS.textSecondary }}>Party not found.</Text>
-      </View>
-    );
-  }
+  const [editing, setEditing] = useState<BusinessTransaction | null>(null);
+  const [editingLedger, setEditingLedger] = useState(false);
+
+  const resetForm = () => {
+    setEditing(null); setTxType('income'); setAmount(''); setCategory('Sales'); setDesc('');
+    setDate(new Date().toISOString().slice(0, 10));
+  };
+  const closeForm = () => { setModalVisible(false); resetForm(); };
+  const openEdit = useCallback((transaction: BusinessTransaction) => {
+    setEditing(transaction); setTxType(transaction.type); setAmount(String(transaction.amount));
+    setCategory(transaction.category); setDesc(transaction.description);
+    setDate(transaction.transaction_date.slice(0, 10)); setModalVisible(true);
+  }, []);
 
   const isOwed = balance < 0;  // they owe us
   const balColor = isOwed ? COLORS.profit : balance > 0 ? COLORS.loss : COLORS.textSecondary;
@@ -90,13 +126,21 @@ export default function BusinessPartyScreen() {
   const handleAddTx = () => {
     const parsed = Number(amount);
     if (!Number.isFinite(parsed) || parsed <= 0) { Alert.alert('Invalid', 'Enter a valid amount.'); return; }
-    if (!isValidDateInput(date)) { Alert.alert('Invalid', 'Enter a valid date in YYYY-MM-DD format.'); return; }
-    addBizTransaction(partyId ?? null, txType, parsed, category, desc.trim(), date);
-    setAmount(''); setDesc('');
-    setModalVisible(false);
+    if (!category.trim()) { Alert.alert('Required', 'Category is required.'); return; }
+    if (!isLedgerDateInput(date)) { Alert.alert('Invalid', 'Enter a valid date in YYYY-MM-DD format.'); return; }
+    if (editing) {
+      const existing = useBusinessStore.getState().bizTransactions.find(t => t.id === editing.id && t.party_id === partyId);
+      if (!existing) { Alert.alert('Unavailable', 'This transaction has been deleted.'); return; }
+      updateBizTransaction(editing.id, { type: txType, amount: parsed, category, description: desc.trim(),
+        transaction_date: date === existing.transaction_date.slice(0, 10) ? existing.transaction_date : date });
+    } else {
+      addBizTransaction(partyId, txType, parsed, category, desc.trim(), date);
+    }
+    closeForm();
   };
 
   const confirmDelete = () => {
+    if (!party) return;
     Alert.alert('Delete Party?', `This will delete ${party.name} and all their transactions. This cannot be undone.`,
       [
         { text: 'Cancel', style: 'cancel' },
@@ -108,6 +152,7 @@ export default function BusinessPartyScreen() {
   const renderTx = useCallback(({ item }: { item: BusinessTransaction }) => (
     <TxRow
       item={item}
+      onEdit={() => openEdit(item)}
       onDelete={() =>
         Alert.alert('Delete?', 'Remove this transaction?', [
           { text: 'Cancel', style: 'cancel' },
@@ -115,7 +160,7 @@ export default function BusinessPartyScreen() {
         ])
       }
     />
-  ), [deleteBizTransaction]);
+  ), [deleteBizTransaction, openEdit]);
 
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -138,17 +183,20 @@ export default function BusinessPartyScreen() {
     <View style={styles.container}>
       {/* ── Party Header ── */}
       <View style={styles.header}>
-        <View style={[styles.headerIcon, { backgroundColor: party.party_type === 'customer' ? '#1D4ED8' : '#6D28D9' }]}>
-          <MaterialIcons name={party.party_type === 'customer' ? 'person' : 'store'} size={28} color="#FFF" />
+        <View style={[styles.headerIcon, { backgroundColor: party?.party_type === 'supplier' ? '#6D28D9' : '#1D4ED8' }]}>
+          <MaterialIcons name={!party ? 'payments' : party.party_type === 'customer' ? 'person' : 'store'} size={28} color="#FFF" />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={styles.headerName}>{party.name}</Text>
+          <Text style={styles.headerName}>{party?.name ?? 'Cash Transactions'}</Text>
           <Text style={styles.headerMeta}>
-            {party.party_type === 'customer' ? 'Customer' : 'Supplier'}
-            {party.phone ? `  ·  ${party.phone}` : ''}
+            {!party ? 'Unassigned business transactions' : party.party_type === 'customer' ? 'Customer' : 'Supplier'}
+            {party?.phone ? `  ·  ${party.phone}` : ''}
           </Text>
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        {party && <View style={styles.headerActions}>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Edit business ledger" onPress={() => setEditingLedger(true)} style={styles.editBtn}>
+            <MaterialIcons name="edit" size={22} color={COLORS.accent} />
+          </TouchableOpacity>
           <TouchableOpacity onPress={() => exportBusinessPartyLedgerPDF(party, txns)} style={{ padding: 6 }}>
             <MaterialIcons name="picture-as-pdf" size={22} color="#A7F3D0" />
           </TouchableOpacity>
@@ -158,7 +206,7 @@ export default function BusinessPartyScreen() {
           <TouchableOpacity onPress={confirmDelete} style={styles.deletePartyBtn}>
             <MaterialIcons name="delete" size={22} color={COLORS.loss} />
           </TouchableOpacity>
-        </View>
+        </View>}
       </View>
 
       {/* ── Balance Card ── */}
@@ -172,11 +220,13 @@ export default function BusinessPartyScreen() {
           <Text style={styles.balLabel}>Total Out (Udhar)</Text>
           <Text style={[styles.balValue, { color: COLORS.loss }]}>₨{fmt(totalDebit)}</Text>
         </View>
-        <View style={styles.balDivider} />
-        <View style={styles.balStat}>
-          <Text style={styles.balLabel}>{isOwed ? 'Lena Hai' : balance > 0 ? 'Dena Hai' : 'Settled'}</Text>
-          <Text style={[styles.balValueLarge, { color: balColor }]}>₨{fmt(Math.abs(balance))}</Text>
-        </View>
+        {party && <>
+          <View style={styles.balDivider} />
+          <View style={styles.balStat}>
+            <Text style={styles.balLabel}>{isOwed ? 'Lena Hai' : balance > 0 ? 'Dena Hai' : 'Settled'}</Text>
+            <Text style={[styles.balValueLarge, { color: balColor }]}>₨{fmt(Math.abs(balance))}</Text>
+          </View>
+        </>}
       </View>
 
       {/* ── Search Bar ── */}
@@ -203,16 +253,18 @@ export default function BusinessPartyScreen() {
       />
 
       {/* ── FAB ── */}
-      <TouchableOpacity style={styles.fab} onPress={() => setModalVisible(true)}>
+      <TouchableOpacity style={styles.fab} onPress={() => { resetForm(); setModalVisible(true); }}>
         <MaterialIcons name="add" size={26} color="#FFF" />
       </TouchableOpacity>
 
-      {/* ── Add Transaction Modal ── */}
-      <Modal visible={modalVisible} transparent animationType="slide">
+      {editingLedger && party && <LedgerEditModal kind="business" ledger={party} onClose={() => setEditingLedger(false)} />}
+
+      {/* Shared create/edit transaction form */}
+      <Modal visible={modalVisible} transparent animationType="slide" onRequestClose={closeForm}>
         <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView contentContainerStyle={styles.overlayScroll} keyboardShouldPersistTaps="handled">
             <View style={styles.modalBox}>
-              <Text style={styles.modalTitle}>New Transaction</Text>
+              <Text style={styles.modalTitle}>{editing ? 'Edit Transaction' : 'New Transaction'}</Text>
 
               {/* Type Selector */}
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
@@ -229,7 +281,8 @@ export default function BusinessPartyScreen() {
                 </View>
               </ScrollView>
 
-              <TextInput style={styles.input} placeholder="Amount (₨) *" placeholderTextColor={COLORS.textSecondary}
+              <Text style={styles.inputLabel}>Amount (₨)</Text>
+              <TextInput accessibilityLabel="Amount" style={styles.input} placeholder="Amount (₨) *" placeholderTextColor={COLORS.textSecondary}
                 keyboardType="numeric" value={amount} onChangeText={setAmount} />
 
               {/* Category chips */}
@@ -248,17 +301,21 @@ export default function BusinessPartyScreen() {
                 </View>
               </ScrollView>
 
-              <TextInput style={styles.input} placeholder="Description (optional)"
+              <TextInput accessibilityLabel="Category" style={styles.input} placeholder="Category *"
+                placeholderTextColor={COLORS.textSecondary} value={category} onChangeText={setCategory} />
+              <Text style={styles.inputLabel}>Title / Description (optional)</Text>
+              <TextInput accessibilityLabel="Title or description" style={styles.input} placeholder="Title / Description (optional)"
                 placeholderTextColor={COLORS.textSecondary} value={desc} onChangeText={setDesc} />
-              <TextInput style={styles.input} placeholder="Date (YYYY-MM-DD)"
+              <Text style={styles.inputLabel}>Date (YYYY-MM-DD)</Text>
+              <TextInput accessibilityLabel="Transaction date" style={styles.input} placeholder="Date (YYYY-MM-DD)"
                 placeholderTextColor={COLORS.textSecondary} value={date} onChangeText={setDate} />
 
               <View style={styles.modalActions}>
-                <TouchableOpacity style={styles.cancelBtn} onPress={() => setModalVisible(false)}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={closeForm}>
                   <Text style={styles.cancelBtnText}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.saveBtn} onPress={handleAddTx}>
-                  <Text style={styles.saveBtnText}>Save</Text>
+                  <Text style={styles.saveBtnText}>{editing ? 'Save Changes' : 'Save'}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -272,6 +329,9 @@ export default function BusinessPartyScreen() {
 /* ────────────────────────────────────────── */
 const styles = StyleSheet.create({
   container:       { flex: 1, backgroundColor: COLORS.background },
+  notFound:        { justifyContent: 'center', alignItems: 'center' },
+  editBtn:         { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  headerActions:   { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: 100 },
   header:          { flexDirection: 'row', alignItems: 'center', padding: 16, gap: 14 },
   headerIcon:      { width: 52, height: 52, borderRadius: 26, justifyContent: 'center', alignItems: 'center' },
   headerName:      { fontSize: 20, fontWeight: '800', color: COLORS.textPrimary },

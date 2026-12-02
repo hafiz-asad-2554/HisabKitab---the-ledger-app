@@ -38,7 +38,7 @@ export default function Reports() {
       if (res.success) {
         Alert.alert(
           'Import Successful',
-          `Imported ${res.contactsImported} contacts, ${res.transactionsImported} transactions, ${res.cropsImported} crops, and ${res.cropRecordsImported} crop records across ${res.sheetsProcessed} sheets.${
+          `Imported ${res.contactsImported} contacts, ${res.transactionsImported} personal transactions, ${res.cropsImported} crops, ${res.cropRecordsImported} crop records, ${res.businessPartiesImported} business parties, ${res.businessTransactionsImported} business transactions, ${res.capitalPoolsImported} capital pools, and ${res.capitalExpensesImported} capital expenses across ${res.sheetsProcessed} sheets.${
             res.warnings.length > 0 ? `\n\n⚠️ Warnings:\n${res.warnings.join('\n')}` : ''
           }${
             res.errors.length > 0 ? `\n\n❌ Errors:\n${res.errors.join('\n')}` : ''

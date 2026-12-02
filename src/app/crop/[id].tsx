@@ -1,13 +1,23 @@
-import React, { useState, useMemo } from 'react';
-import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity, Modal,
-  TextInput, Alert, ScrollView, Pressable, KeyboardAvoidingView, Platform,
-} from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { CropRecord, useAppStore, ExpenseCategory, ExpenseType } from '../../store';
-import { COLORS } from '../../theme';
 import { MaterialIcons } from '@expo/vector-icons';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useMemo, useState } from 'react';
+import {
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { SearchBar } from '../../components/SearchBar';
+import { CropRecord, ExpenseCategory, ExpenseType, useAppStore } from '../../store';
+import { COLORS } from '../../theme';
 import { exportCropLedgerPDF, exportCropLedgerXLSX } from '../../utils/exportLedger';
 
 export default function CropLedgerScreen() {
@@ -33,6 +43,18 @@ export default function CropLedgerScreen() {
   const [acreage, setAcreage] = useState('');
   const [editingRecord, setEditingRecord] = useState<CropRecord | null>(null);
 
+  const [searchQuery, setSearchQuery] = useState('');
+  const recordsReversed = useMemo(() => [...(crop?.records ?? [])].reverse(), [crop?.records]);
+  const filteredRecords = useMemo(() => {
+    if (!searchQuery.trim()) return recordsReversed;
+    const q = searchQuery.trim().toLowerCase();
+    return recordsReversed.filter(r =>
+      r.description.toLowerCase().includes(q) ||
+      r.category.toLowerCase().replace('_', ' ').includes(q) ||
+      r.amount.toString().includes(q) || r.date.toLowerCase().includes(q)
+    );
+  }, [recordsReversed, searchQuery]);
+
   if (!crop) {
     return (
       <View style={styles.container}>
@@ -55,8 +77,8 @@ export default function CropLedgerScreen() {
       Alert.alert('Error', 'Description and amount are required');
       return;
     }
-    const parsedAmount = parseFloat(amount);
-    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+    const parsedAmount = Number(amount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       Alert.alert('Error', 'Amount must be a valid positive number');
       return;
     }
@@ -133,6 +155,7 @@ export default function CropLedgerScreen() {
     'WATER',
     'SPRAY',
     'HARVEST',
+    'TRANSPORT',
     'REVENUE',
     'OTHER',
   ];
@@ -168,21 +191,7 @@ export default function CropLedgerScreen() {
       ]
     );
 
-  const [searchQuery, setSearchQuery] = useState('');
-
-  const recordsReversed = useMemo(() => [...crop.records].reverse(), [crop.records]);
-
-  const filteredRecords = useMemo(() => {
-    if (!searchQuery.trim()) return recordsReversed;
-    const q = searchQuery.trim().toLowerCase();
-    return recordsReversed.filter(r => {
-      const descMatch = r.description.toLowerCase().includes(q);
-      const catMatch = r.category.toLowerCase().replace('_', ' ').includes(q);
-      const amountMatch = r.amount.toString().includes(q);
-      const dateMatch = r.date.toLowerCase().includes(q);
-      return descMatch || catMatch || amountMatch || dateMatch;
-    });
-  }, [recordsReversed, searchQuery]);
+  
 
   return (
     <View style={styles.container}>
@@ -262,6 +271,8 @@ export default function CropLedgerScreen() {
             setTxType('EXPENSE');
             setCategory('LAND_PREP');
             setEditingRecord(null);
+            setDesc('');
+            setAmount('');
             setModalVisible(true);
           }}
         >
@@ -275,6 +286,8 @@ export default function CropLedgerScreen() {
             setTxType('INCOME');
             setCategory('REVENUE');
             setEditingRecord(null);
+            setDesc('');
+            setAmount('');
             setModalVisible(true);
           }}
         >
@@ -284,7 +297,7 @@ export default function CropLedgerScreen() {
       </View>
 
       {/* Add/Edit Record Modal */}
-      <Modal visible={modalVisible} transparent animationType="slide">
+      <Modal visible={modalVisible} transparent animationType="slide" onRequestClose={() => setModalVisible(false)}>
         <KeyboardAvoidingView
           style={styles.modalOverlay}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -371,7 +384,7 @@ export default function CropLedgerScreen() {
       </Modal>
 
       {/* Manage Crop Modal */}
-      <Modal visible={manageVisible} transparent animationType="fade">
+      <Modal visible={manageVisible} transparent animationType="fade" onRequestClose={() => setManageVisible(false)}>
         <KeyboardAvoidingView
           style={styles.modalOverlay}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}

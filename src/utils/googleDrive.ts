@@ -2,10 +2,13 @@ import * as SecureStore from 'expo-secure-store';
 import { useAppStore } from '../store';
 
 /**
- * Sync contacts and crops data to a hidden Google Drive folder.
- * This is a minimal implementation: it obtains the stored access token,
- * ensures a folder named "HisabKitabBackup" exists (creates if missing),
- * and uploads a JSON file `ledger_backup.json` containing the current store data.
+ * LEGACY helper – NOT the active sync engine.
+ * The active engine is src/sync/index.ts (snapshot v2, all 4 pillars,
+ * merge + tombstones). This file only backs up personal/crops to a
+ * separate ledger_backup.json and is not called by Profile, Share or
+ * the auto-sync listeners. Keep it only for manual recovery; do not
+ * mix its file with the v2 snapshot file, or the two writers will
+ * overwrite each other's data.
  */
 export async function syncToDrive() {
   try {

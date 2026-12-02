@@ -1,7 +1,12 @@
 -- =================================================================
--- HisabKitab SQLite Schema — PRD v1.0.0
--- Migration scripts for Expo SQLite / local storage native engine.
--- Covers all 4 Financial Pillars: Personal, Agriculture, Business, Capital.
+-- HisabKitab SQLite Schema — PRD v1.0.0 — DESIGN ONLY, NOT EXECUTED
+-- =================================================================
+-- WARNING: No application code imports or runs this file and
+-- expo-sqlite is not a dependency. Runtime storage is Zustand +
+-- AsyncStorage JSON (see src/store/*). Do not implement against this
+-- schema until a SQLite migration (with data migration from all three
+-- AsyncStorage keys) is deliberately built. Keeping it here as a
+-- design proposal only, so README/docs do not claim SQLite is live.
 -- =================================================================
 
 PRAGMA foreign_keys = ON;

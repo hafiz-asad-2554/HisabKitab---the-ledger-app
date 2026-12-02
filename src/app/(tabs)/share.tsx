@@ -5,11 +5,16 @@ import {
 } from 'react-native';
 import { useAppStore, SharedLedgerGrant, SharedLedgerReceived, SharedLedgerType } from '../../store';
 import { secureCredentials } from '../../services/secure-credentials';
-import { SyncEngine } from '../../sync';
+import { SyncEngine, createDriveBackupFile, findDrivePermissionId, revokeDrivePermission, verifyDriveFile } from '../../sync';
+import { useBusinessStore } from '../../store/businessStore';
+import { useCapitalStore } from '../../store/capitalStore';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 
-type ScreenView = 'LANDING' | 'MY_SHARES' | 'RECEIVED' | 'SHARE_MODAL' | 'ACCESS_MANAGE';
+// Only LANDING and MY_SHARES are rendered. The old RECEIVED / SHARE_MODAL /
+// ACCESS_MANAGE variants were dead code (the component returned null for
+// them), so they were removed rather than left as unreachable UI promises.
+type ScreenView = 'LANDING' | 'MY_SHARES';
 
 export default function ShareHub() {
   const router = useRouter();
@@ -19,6 +24,8 @@ export default function ShareHub() {
   const profile = useAppStore(s => s.profile);
   const contacts = useAppStore(s => s.contacts);
   const crops = useAppStore(s => s.crops);
+  const bizParties = useBusinessStore(s => s.parties);
+  const capitalPools = useCapitalStore(s => s.capitalPools);
   const grants = useAppStore(s => s.sharedLedgerGrants);
   const received = useAppStore(s => s.sharedLedgersReceived);
   const addGrant = useAppStore(s => s.addSharedLedgerGrant);
@@ -34,13 +41,63 @@ export default function ShareHub() {
   const [shareModalVisible, setShareModalVisible] = useState(false);
 
   /* ── Save Drive Config ── */
+  // A manually entered file ID is verified against Drive before it is
+  // accepted. drive.file only allows files the app created or opened,
+  // so an unverified pasted ID used to fail later with a confusing 403.
   const save = async () => {
     if (!fileId.trim() || !token.trim())
       return Alert.alert('Required', 'Enter the Drive database file ID and OAuth token.');
-    setFile(fileId.trim());
-    await secureCredentials.setDriveToken(token.trim());
-    setToken('');
-    Alert.alert('Drive connected', 'Credentials are stored in the device secure enclave.');
+    setBusy(true);
+    try {
+      const meta = await verifyDriveFile(fileId.trim(), token.trim());
+      setFile(fileId.trim());
+      await secureCredentials.setDriveToken(token.trim());
+      setToken('');
+      Alert.alert('Drive connected', `Verified Drive file${meta.name ? `: ${meta.name}` : ''}. Token stored in SecureStore.`);
+    } catch (e) {
+      Alert.alert(
+        'Drive file could not be verified',
+        'Drive returned an error for this file ID. It may not exist, or this account may not have access to it with the drive.file scope. Use "Create a new backup file" instead – files created by the app are always accessible.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /* ── Create a new app-owned Drive backup file ── */
+  const createBackup = async () => {
+    const access = token || (await secureCredentials.getDriveToken());
+    if (!access) return Alert.alert('Sign in required', 'Sign in with Google in Profile first, so the app has a Drive token.');
+    setBusy(true);
+    try {
+      const appState = useAppStore.getState();
+      const bizState = useBusinessStore.getState();
+      const capState = useCapitalStore.getState();
+      const newId = await createDriveBackupFile(access, {
+        version: 2,
+        contacts: appState.contacts,
+        crops: appState.crops,
+        tombstones: appState.deletionTombstones,
+        business: {
+          parties: bizState.parties,
+          transactions: bizState.bizTransactions,
+          tombstones: bizState.businessTombstones,
+        },
+        capital: {
+          pools: capState.capitalPools,
+          expenses: capState.capitalExpenses,
+          tombstones: capState.capitalTombstones,
+        },
+      });
+      setFile(newId);
+      setFileId(newId);
+      if (token.trim()) await secureCredentials.setDriveToken(token.trim());
+      Alert.alert('Backup file created', 'A new HisabKitab-ledger.json file was created in your Drive and set as the sync file.');
+    } catch (e) {
+      Alert.alert('Could not create backup file', e instanceof Error ? e.message : 'Try again.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   /* ── Share Ledger via Drive Permissions ── */
@@ -71,12 +128,15 @@ export default function ShareHub() {
         }
       );
       if (!r.ok) throw new Error(`Drive returned ${r.status}`);
+      const created = (await r.json()) as { id?: string };
 
-      // Record the grant locally
+      // Record the grant locally, including the Drive permission ID so a
+      // later revoke can actually delete the permission at Google.
       addGrant({
         grantee_email: email.trim(),
         ledger_type: selectedLedgerType,
         drive_file_id: fileId.trim(),
+        drive_permission_id: created.id,
       });
 
       log(`Write access granted to ${email.trim()}.`, 'COMPLETE');
@@ -97,24 +157,46 @@ export default function ShareHub() {
   };
 
   /* ── Revoke Access ── */
+  // This now really revokes at Google Drive. The local grant is removed
+  // ONLY after the Drive permission deletion succeeds. If Drive fails,
+  // the grant stays visible and the user is told access is still live –
+  // the old code removed it locally and claimed "revoked" while the
+  // recipient could still open the file.
   const revokeAccess = (grant: SharedLedgerGrant) => {
     Alert.alert(
       'Revoke Access',
-      `Remove ${grant.grantee_email}'s access to your ${grant.ledger_type === 'PERSONAL' ? 'Personal' : 'Business & Crop'} ledger?`,
+      `Remove ${grant.grantee_email}'s access to your ${grant.ledger_type === 'PERSONAL' ? 'Personal' : 'Business & Crop'} ledger? This deletes the Drive permission, not just the entry in this app.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Revoke',
           style: 'destructive',
           onPress: async () => {
-            // Note: In production, you'd also call the Drive API to remove the permission
-            removeGrant(grant.grant_id);
-            addNotification({
-              type: 'ACCESS_REVOKED',
-              title: 'Access revoked',
-              message: `Access revoked for ${grant.grantee_email}.`,
-            });
-            Alert.alert('Done', 'Access has been revoked.');
+            setBusy(true);
+            try {
+              const access = await secureCredentials.getDriveToken();
+              if (!access) throw new Error('Sign in with Google first, so the app can delete the Drive permission.');
+              let permissionId = grant.drive_permission_id;
+              if (!permissionId) {
+                // Legacy grant (created before permission IDs were stored).
+                permissionId = await findDrivePermissionId(grant.drive_file_id, grant.grantee_email, access) ?? undefined;
+              }
+              if (!permissionId) {
+                throw new Error('No matching Drive permission was found for this person. They may already have lost access, or the file ID may have changed – the local entry was kept so this is not hidden.');
+              }
+              await revokeDrivePermission(grant.drive_file_id, permissionId, access);
+              removeGrant(grant.grant_id);
+              addNotification({
+                type: 'ACCESS_REVOKED',
+                title: 'Access revoked',
+                message: `Drive access revoked for ${grant.grantee_email}.`,
+              });
+              Alert.alert('Done', 'Drive access has been revoked.');
+            } catch (e) {
+              Alert.alert('Revoke failed – access is still live', e instanceof Error ? e.message : 'Try again. The local entry was kept on purpose.');
+            } finally {
+              setBusy(false);
+            }
           },
         },
       ]
@@ -227,9 +309,15 @@ export default function ShareHub() {
             secureTextEntry
             autoCapitalize="none"
           />
-          <TouchableOpacity style={x.secondary} onPress={save}>
+          <TouchableOpacity disabled={busy} style={x.secondary} onPress={save}>
             <Text style={x.text}>Save secure connection</Text>
           </TouchableOpacity>
+          <TouchableOpacity disabled={busy} style={x.secondary} onPress={createBackup}>
+            <Text style={x.text}>{busy ? 'Working…' : 'Create a new backup file in Drive'}</Text>
+          </TouchableOpacity>
+          <Text style={x.copy}>
+            Prefer this if you do not already have a HisabKitab file: files created by the app are always accessible with the drive.file scope. Sync now covers all four ledgers – personal, crops, business and capital – in one file.
+          </Text>
           <TouchableOpacity disabled={busy} style={x.secondary} onPress={sync}>
             <Text style={x.text}>{busy ? 'Working…' : 'Sync private ledger'}</Text>
           </TouchableOpacity>
@@ -258,10 +346,10 @@ export default function ShareHub() {
           <View style={x.statsRow}>
             <View style={x.statCard}>
               <Text style={x.statNum}>
-                {selectedLedgerType === 'PERSONAL' ? contacts.length : crops.length}
+                {selectedLedgerType === 'PERSONAL' ? contacts.length : crops.length + bizParties.length + capitalPools.length}
               </Text>
               <Text style={x.statLabel}>
-                {selectedLedgerType === 'PERSONAL' ? 'Contacts' : 'Crop Cycles'}
+                {selectedLedgerType === 'PERSONAL' ? 'Contacts' : 'Crops / Parties / Pools'}
               </Text>
             </View>
             <View style={x.statCard}>

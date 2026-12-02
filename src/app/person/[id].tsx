@@ -1,19 +1,19 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import { MaterialIcons } from '@expo/vector-icons';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import * as Contacts from 'expo-contacts/legacy';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as ImagePicker from 'expo-image-picker';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useMemo, useState } from 'react';
 import {
   Alert, FlatList, Image, KeyboardAvoidingView, Modal, Platform,
   Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
-import DateTimePicker from '@react-native-community/datetimepicker';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import * as ImagePicker from 'expo-image-picker';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Contacts from 'expo-contacts/legacy';
-import { useAppStore, Transaction } from '../../store';
-import { COLORS } from '../../theme';
-import { runningBalance } from '../../sync';
-import { exportContactLedgerPDF, exportContactLedgerXLSX } from '../../utils/exportLedger';
 import { SearchBar } from '../../components/SearchBar';
-import { MaterialIcons } from '@expo/vector-icons';
+import { Transaction, useAppStore } from '../../store';
+import { runningBalance } from '../../sync';
+import { COLORS } from '../../theme';
+import { exportContactLedgerPDF, exportContactLedgerXLSX } from '../../utils/exportLedger';
 
 type TxKind = 'GIVEN' | 'TAKEN';
 
@@ -164,7 +164,9 @@ export default function Ledger() {
     const isGiven = (t?.given_amount || 0) > 0;
     setKind(isGiven ? 'GIVEN' : 'TAKEN');
     setAmount(t ? String(isGiven ? t.given_amount : t.taken_amount) : '');
-    setDate(t ? new Date(t.custom_transaction_date) : new Date());
+    const savedDate = t ? new Date(t.custom_transaction_date) : new Date();
+    setDate(Number.isNaN(savedDate.getTime()) ? new Date() : savedDate);
+    setPicker(false);
     setOpen(true);
   };
 
@@ -228,7 +230,7 @@ export default function Ledger() {
       editPhone.trim(),
       editNotes.trim() || undefined,
       contact.person_avatar_uri,
-      editEmail.trim() || undefined
+      editEmail.trim()
     );
     setEditModalVisible(false);
   };
@@ -297,8 +299,8 @@ export default function Ledger() {
         contact.person_id,
         contact.display_name,
         contact.phone_number,
-        contact.notes,
-        undefined,
+                contact.notes,
+        null,
         contact.email
       );
       return;
@@ -321,8 +323,7 @@ export default function Ledger() {
     }
   };
 
-  const renderTransactionItem = useCallback(
-    ({ item }: { item: Transaction }) => (
+    const renderTransactionItem = ({ item }: { item: Transaction }) => (
       <View style={styles.row}>
         <Pressable style={styles.rowMain} onPress={() => start(item)}>
           <Text style={styles.desc}>{item.description}</Text>
@@ -337,8 +338,6 @@ export default function Ledger() {
           </TouchableOpacity>
         </View>
       </View>
-    ),
-    [confirmDelete]
   );
 
   return (

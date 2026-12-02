@@ -32,6 +32,5 @@
         <data android:scheme="hisabkitab"/>
       </intent-filter>
     </activity>
-    <activity android:name=".LoginActivity" android:exported="false" android:theme="@style/AppTheme" />
   </application>
 </manifest>

@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, Switch, ScrollView, TouchableOpacity } from 're
 import { useRouter } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useAppStore } from '../../store';
+import { trySetAppLock } from '../../components/app-lock-gate';
 
 /**
  * More screen.
@@ -82,15 +83,15 @@ export default function More() {
       <View style={styles.row}>
         <View style={styles.rowTextBlock}>
           <Text style={styles.title}>App lock</Text>
-          <Text style={styles.note}>Require device biometrics or PIN to access your ledger</Text>
+          <Text style={styles.note}>Require device authentication to access your ledger. This is a screen gate only – it does not encrypt stored ledger data.</Text>
         </View>
-        <Switch value={biometric} onValueChange={setBio} trackColor={{ true: '#10B981' }} />
+        <Switch value={biometric} onValueChange={value => void trySetAppLock(value, setBio)} trackColor={{ true: '#10B981' }} />
       </View>
 
       {/* Auto-Sync Toggle */}
       <View style={styles.row}>
         <View style={styles.rowTextBlock}>
-          <Text style={styles.title}>Auto-sync personal ledger</Text>
+          <Text style={styles.title}>Auto-sync all ledgers</Text>
           <Text style={styles.note}>
             Automatically sync ledger changes to your Google Drive when data is modified or the app goes to background
           </Text>
@@ -105,7 +106,7 @@ export default function More() {
         </Text>
         <Text style={styles.infoText}>
           {autoSync
-            ? 'Your ledger changes will be automatically synced to Google Drive. Smart delta updates patch the existing file — no duplicate backups are created.'
+            ? 'Your ledger changes will be automatically synced to Google Drive. Smart delta updates patch the existing file — no duplicate backups are created. Sync covers all four ledgers: personal, crops, business and capital.'
             : 'Sync will only occur when you manually trigger it from your Profile page. Toggle on to enable automatic background syncing.'}
         </Text>
       </View>
@@ -114,7 +115,7 @@ export default function More() {
       <View style={styles.infoCard}>
         <Text style={styles.infoTitle}>🔒 Privacy</Text>
         <Text style={styles.infoText}>
-          All ledger data is stored locally on your device. Cloud sync uses your personal Google Drive with file-scoped access only. No data is shared with third parties.
+          Ledger data is stored locally on your device as unencrypted JSON (only the Drive token uses SecureStore). When sync/share is enabled, the whole snapshot file is sent to your personal Google Drive, and anyone you grant Drive access to can open that file. No other third party receives your data.
         </Text>
       </View>
     </ScrollView>

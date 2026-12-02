@@ -1,15 +1,28 @@
 import { Tabs } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
+import { Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-const options = {
-  headerStyle:            { backgroundColor: '#0F172A' },
-  headerTintColor:        '#F8FAFC',
-  tabBarStyle:            { backgroundColor: '#111827', borderTopColor: '#243044' },
-  tabBarActiveTintColor:  '#10B981',
-  tabBarInactiveTintColor:'#94A3B8',
-};
-
+// Tab bar: on iOS the home-indicator inset must be respected (the old
+// fixed style could sit under it), on Android a taller bar keeps the
+// 4 labels tappable on small phones. SafeAreaProvider in _layout.tsx
+// supplies the insets; without it insets were 0 on both platforms.
 export default function TabsLayout() {
+  const insets = useSafeAreaInsets();
+  const options = {
+    headerStyle:            { backgroundColor: '#0F172A' },
+    headerTintColor:        '#F8FAFC',
+    tabBarStyle:            {
+      backgroundColor: '#111827',
+      borderTopColor: '#243044',
+      height: 60 + Math.max(insets.bottom, Platform.OS === 'ios' ? 8 : 0),
+      paddingBottom: Math.max(insets.bottom, Platform.OS === 'ios' ? 8 : 4),
+      paddingTop: 4,
+    },
+    tabBarLabelStyle:       { fontSize: 11 },
+    tabBarActiveTintColor:  '#10B981',
+    tabBarInactiveTintColor:'#94A3B8',
+  };
   return (
     <Tabs screenOptions={options}>
       {/* ── Tab 1: Home (Home & Personal pillar + global view) ── */}

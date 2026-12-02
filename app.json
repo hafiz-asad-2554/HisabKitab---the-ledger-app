@@ -29,8 +29,7 @@
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.READ_CONTACTS",
-        "android.permission.WRITE_CONTACTS",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.WRITE_CONTACTS"
       ]
     },
     "web": {
@@ -74,6 +73,7 @@
     },
     "extra": {
       "router": {},
+      "googleClientId": "836368558078-07em0u27t9ijf9u29c9i0lt1ptiick5u.apps.googleusercontent.com",
       "eas": {
         "projectId": "fd74d710-ccc7-4e2c-ad8b-f9f95ae361a5"
       }

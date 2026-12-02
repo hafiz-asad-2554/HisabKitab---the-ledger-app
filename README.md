@@ -1,10 +1,10 @@
-# HisabKitab — Local-First Financial Ecosystem 📒
+# HisabKitab | Ledger App
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![React Native](https://img.shields.io/badge/React_Native-0.86.2-61DAFB?logo=react&logoColor=black)](https://reactnative.dev/)
 [![Expo](https://img.shields.io/badge/Expo-57.0.16-000000?logo=expo&logoColor=white)](https://expo.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0.3-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![SQLite](https://img.shields.io/badge/SQLite-Schema_v1.0.0-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
+[![Storage](https://img.shields.io/badge/Storage-AsyncStorage_JSON-003B57?logo=sqlite&logoColor=white)](https://react-native-async-storage.github.io/async-storage/)
 
 **HisabKitab** is a comprehensive, offline-first personal financial ecosystem and digital khata ledger designed for mobile platforms (**Android & iOS**). It empowers individuals, shopkeepers, farmers, and project managers to maintain transparent, auditor-ready records across four distinct financial pillars.
 
@@ -45,10 +45,10 @@ HisabKitab organizes financial management into four specialized pillars, accessi
 | **Core Framework** | React Native `0.86.2` & Expo `~57.0.16` | Cross-platform native mobile application |
 | **Routing** | Expo Router `~57.0.16` | File-based typed routing (`src/app/`) |
 | **State & Storage** | Zustand `^4.5.2` + AsyncStorage | Persistent local-first state engine |
-| **Database Schema** | `expo-sqlite` DDL Architecture | Relational DDL schema (`src/db/schema.sql`) |
-| **Cloud Sync** | Google Drive REST API v3 | Non-custodial backup & multi-device delta sync |
-| **Native Auth** | Android Credential Manager | `LoginActivity.kt` for native Google Sign-In & Firebase Auth |
-| **Security** | `expo-local-authentication` & `expo-secure-store` | Hardware biometric lock & encrypted token storage |
+| **Database Schema** | Design only – NOT executed | `src/db/schema.sql` is a proposal; runtime storage is AsyncStorage JSON |
+| **Cloud Sync** | Google Drive REST API v3 | Non-custodial backup & multi-device delta sync for all 4 pillars (snapshot v2) |
+| **Native Auth** | Native Google Sign-In | `@react-native-google-signin/google-signin` on Android & iOS; Expo Go is not supported for Google sign-in (see LOGIN_SETUP.md) |
+| **Security** | `expo-local-authentication` & `expo-secure-store` | Device-auth screen gate (not encryption) & encrypted token storage; ledger JSON itself is unencrypted |
 | **Language** | TypeScript `~6.0.3` | Strict type-safety across all modules |
 
 ---
@@ -57,10 +57,12 @@ HisabKitab organizes financial management into four specialized pillars, accessi
 
 ```
 HisabKitab/
-├── android/                   # Native Android build & Credential Manager configuration
+├── android/                   # Native Android build configuration
 │   └── app/src/main/java/com/hisabkitab/app/
 │       ├── MainActivity.kt    # Root Android Activity
-│       └── LoginActivity.kt   # Custom Android Credential Manager native auth flow
+│       └── MainApplication.kt # Application entry point
+│   # NOTE: the old LoginActivity.kt (a third, never-launched login screen)
+│   # was removed – sign-in is now the single native flow in useGoogleSignIn.ts
 ├── assets/                    # Application icons, logos, and static assets
 ├── scripts/                   # Workspace utility scripts
 ├── src/                       # Application Source Code
